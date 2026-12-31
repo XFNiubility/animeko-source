@@ -2,7 +2,7 @@ name: Auto Sync Upstream
 
 on:
   schedule:
-    # 每天 08:12 UTC
+    # 每天 08:12 UTC（北京时间 16:12，避开整点高峰）
     - cron: '12 8 * * *'
   workflow_dispatch:
 
@@ -26,7 +26,8 @@ jobs:
         with:
           script: |
             const repo = context.repo;
-            const { data: fork } = await github.rest.repos.get({ owner: repo.owner, repo: repo.repo });
+            const res = await github.rest.repos.get({ owner: repo.owner, repo: repo.repo });
+            const fork = res.data;
             const parent = fork.parent;
             if (!parent) {
               console.log('No upstream parent, skip.');
@@ -47,7 +48,20 @@ jobs:
 
             const behind = runGit(`git rev-list --count HEAD..upstream/${branch}`, quiet).toString().trim();
             if (behind === '0') {
-              console.log(`Upstream ${upstream} has no new commits. Nothing to do.`);
+              console.log(`Upstream ${upstream} has no new commits.`);
+              const lastTs = Number(runGit('git log -1 --format=%ct', quiet).toString().trim());
+              const ageDays = Math.floor((Date.now() / 1000 - lastTs) / 86400);
+              if (ageDays >= 30) {
+                runGit(`git commit --allow-empty -m "chore: keepalive (${ageDays}d since last commit)"`, quiet);
+                try {
+                  runGit(`git push origin HEAD:${branch}`, quiet);
+                  console.log(`Keepalive: pushed empty commit after ${ageDays}d of inactivity.`);
+                } catch (ek) {
+                  console.log('Keepalive push skipped: ' + (ek.stderr ? ek.stderr.toString() : ek.message));
+                }
+              } else {
+                console.log(`Only ${ageDays}d since last commit, keepalive not needed.`);
+              }
               return;
             }
             console.log(`Behind upstream by ${behind} commit(s), trying to sync...`);
